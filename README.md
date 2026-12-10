@@ -10,11 +10,13 @@ Python 3.10以降とTkが必要です。初めて使う場合は、Tkを含むPy
 
 | 環境 | 起動方法 |
 | --- | --- |
-| Windows | ダウンロードしたZIPを展開し、**Start.bat** をダブルクリックします。動画をこのファイルにドロップして開くこともできます。 |
-| macOS | 展開したフォルダの **Start.command** を開きます。ターミナルからは `sh Start.command` で起動できます。 |
+| Windows | [Windows版ZIP](https://github.com/hirasunaryou/QuickCutForMovieFile/releases/latest/download/QuickCut-Windows.zip) をすべて展開し、**Start.bat** をダブルクリックします。動画をこのファイルにドロップして開くこともできます。 |
+| macOS | [macOS版ZIP](https://github.com/hirasunaryou/QuickCutForMovieFile/releases/latest/download/QuickCut-macOS.zip) を展開し、**Start.command** を開きます。ターミナルからは `sh Start.command` で起動できます。 |
 | Linux | Tkが使える環境で `sh Start.command` を実行します。 |
 
-初回は専用のPython環境を作り、FFmpegを含む依存パッケージを取得します。次回からは同じファイルで直接起動できます。
+配布用ZIPには、各OSの起動ファイルと **App** フォルダが入っています。一緒に展開し、書き込み可能なフォルダに置いてください。
+
+初回はインターネット接続が必要です。起動ファイルが `App/.venv` に専用環境を作成し、FFmpegを含む依存パッケージを取得してから編集画面を開きます。2回目からは同じ起動ファイルで起動でき、同じバージョンの再起動には通信も不要です。
 
 ## 最初の1本を書き出す
 
@@ -58,6 +60,6 @@ HERO5〜HERO13の複数世代とFusion・MAXで、公開サンプル計20本の�
 
 ## 開発・テスト
 
-起動用スクリプトを使わない場合は、仮想環境に `python -m pip install -r requirements.txt` で依存を入れ、`python quickcut.py` を実行します。
+起動用スクリプトを使わない場合は、仮想環境に `python -m pip install -r App/requirements.txt` で依存を入れ、`python -m App.quickcut` を実行します。
 
 `python -m unittest discover -s tests -v` は短い映像・音声をその場で合成し、HEVC 10ビット、ffprobeのない環境、プレビュー、区間編集、H.264出力、2画面比較、連結を検証します。GUIテストにはデスクトップ画面が必要です。

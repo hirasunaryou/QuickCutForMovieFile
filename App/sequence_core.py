@@ -6,7 +6,7 @@ import os
 import tempfile
 import unicodedata
 
-import quickcut_core as core
+from App import quickcut_core as core
 
 @dataclass(frozen=True)
 class Caption:

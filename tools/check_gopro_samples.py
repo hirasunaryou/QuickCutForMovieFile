@@ -9,8 +9,8 @@ import time
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import quickcut
-import quickcut_core as core
+from App import quickcut
+from App import quickcut_core as core
 
 
 def check_sample(app, source, output_dir, dialogs):

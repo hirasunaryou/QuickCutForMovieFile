@@ -27,7 +27,7 @@ CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 def app_dir() -> str:
     if getattr(sys, "frozen", False):
         return os.path.dirname(sys.executable)
-    return os.path.dirname(os.path.abspath(__file__))
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 VIDEO_PATTERNS = "*.mp4 *.mov *.m4v *.avi *.mkv *.wmv *.webm *.mts *.m2ts *.3gp *.flv *.lrv"

@@ -6,8 +6,8 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-import quickcut_core as core
-import sequence_core as seq
+from App import quickcut_core as core
+from App import sequence_core as seq
 
 POSITIONS={'下':'bottom','中央':'center','上':'top'}
 RESOLUTIONS={'横 720p':(1280,720),'横 1080p':(1920,1080),'縦 720p':(720,1280),'正方形 720p':(720,720)}

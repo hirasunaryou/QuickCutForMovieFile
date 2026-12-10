@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import quickcut_core as core
-import sequence_core as seq
+from App import quickcut_core as core
+from App import sequence_core as seq
 
 
 class MediaTests(unittest.TestCase):

@@ -1,0 +1,62 @@
+name: Desktop packages
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['App/__init__.py']
+  pull_request:
+    paths: ['App/**', 'Start.bat', 'Start.command', 'tools/check_distribution.py', '.github/workflows/distribution.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: Windows
+            start: Start.bat
+          - os: macos-latest
+            platform: macOS
+            start: Start.command
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Package tracked application files
+        run: git archive --format=zip --output=QuickCut-${{ matrix.platform }}.zip HEAD ${{ matrix.start }} App
+      - name: Test first launch and offline relaunch from the extracted ZIP
+        run: python tools/check_distribution.py QuickCut-${{ matrix.platform }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuickCut-${{ matrix.platform }}
+          path: QuickCut-${{ matrix.platform }}.zip
+
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: QuickCut-*
+          merge-multiple: true
+          path: packages
+      - name: Publish tested packages for a new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'from App import __version__; print(__version__)')
+          if gh release view "v$version" >/dev/null 2>&1; then exit 0; fi
+          gh release create "v$version" packages/QuickCut-{Windows,macOS}.zip \
+            --target "$GITHUB_SHA" --title "QuickCut $version" \
+            --notes '各OSのZIPを展開し、WindowsはStart.bat、macOSはStart.commandを開いてください。初回はPython 3.10以降（Tkを含む）とインターネット接続が必要です。'

@@ -8,8 +8,8 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-import quickcut_core as core
-from sequence_core import is_same_output
+from App import quickcut_core as core
+from App.sequence_core import is_same_output
 
 PANEL_W, PANEL_H = 420, 236
 class VideoPanel(ttk.LabelFrame):

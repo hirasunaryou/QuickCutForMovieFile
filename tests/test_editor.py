@@ -8,8 +8,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-import quickcut
-import quickcut_core as core
+from App import quickcut
+from App import quickcut_core as core
 
 
 @unittest.skipIf(sys.platform.startswith("linux") and not os.environ.get("DISPLAY"), "requires a desktop display")

@@ -15,13 +15,13 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-import quickcut_core as core
-import studio_ui as ui
-from preview_player import PreviewPlayer
-from sequence_core import is_same_output
+from App import __version__ as VERSION
+from App import quickcut_core as core
+from App import studio_ui as ui
+from App.preview_player import PreviewPlayer
+from App.sequence_core import is_same_output
 
 APP_NAME = "QuickCut"
-VERSION = "1.4.0"
 
 # ドラッグ&ドロップ（tkinterdnd2 が入っていれば有効）
 try:
@@ -354,7 +354,7 @@ class App(_TkBase):
         if self._sequence_win and self._sequence_win.winfo_exists():
             self._sequence_win.lift()
             return
-        from sequence_window import SequenceWindow
+        from App.sequence_window import SequenceWindow
         self._sequence_win = SequenceWindow(self)
         if self.info:
             self._sequence_win.add_info(self.info)
@@ -367,7 +367,7 @@ class App(_TkBase):
         if self._compare_win and self._compare_win.winfo_exists():
             self._compare_win.lift()
             return
-        from compare_window import CompareWindow
+        from App.compare_window import CompareWindow
         self._compare_win = CompareWindow(self)
         if self.info:  # 今開いている動画を A にセット
             self._compare_win.panels[0].load(self.info.path)

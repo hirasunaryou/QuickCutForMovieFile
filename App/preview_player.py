@@ -3,7 +3,7 @@ import subprocess
 import threading
 import time
 
-import quickcut_core as core
+from App import quickcut_core as core
 
 
 class PreviewPlayer:
