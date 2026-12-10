@@ -1,0 +1,6 @@
+imageio-ffmpeg>=0.5
+# optional: drag & drop support
+tkinterdnd2>=0.4
+
+# Caption rendering
+Pillow>=10.3
