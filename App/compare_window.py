@@ -8,6 +8,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from App import APP_NAME
 from App import quickcut_core as core
 from App.sequence_core import is_same_output
 
@@ -249,7 +250,7 @@ class CompareWindow(tk.Toplevel):
         self.app = app
         self.ffmpeg = app.ffmpeg
         self.has_dnd = getattr(app, "has_dnd", False)
-        self.title("QuickCut - 2画面比較")
+        self.title(f"{APP_NAME}  ·  2画面比較")
         self.q: queue.Queue = queue.Queue()
         self.runner: core.Runner | None = None
         self.last_out: str | None = None

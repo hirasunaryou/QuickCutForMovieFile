@@ -20,6 +20,8 @@ from dataclasses import dataclass, field, replace
 from contextlib import ExitStack
 from typing import Callable, Optional
 
+from App import map_overlay
+
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
@@ -368,6 +370,7 @@ class Step:
     out_duration: float
     label: str
     output: str
+    inset: map_overlay.MapVideo | None = None
 
 
 def atempo_chain(speed: float) -> str:
@@ -400,9 +403,11 @@ def video_filters(info: MediaInfo, st: EditSettings) -> list:
         long = _even(round(short * 16 / 9))
         f.append(f"scale=w='min(iw,if(gte(iw,ih),{long},{short}))':"
                  f"h='min(ih,if(gte(iw,ih),{short},{long}))':"
-                 "force_original_aspect_ratio=decrease:force_divisible_by=2")
+                 "force_original_aspect_ratio=decrease:force_divisible_by=2:out_range=tv")
     elif st.height:
-        f.append(f"scale=-2:{_even(st.height)}:flags=lanczos")
+        f.append(f"scale=-2:{_even(st.height)}:flags=lanczos:out_range=tv")
+    else:
+        f.append("scale=out_range=tv")
     if abs(st.speed - 1.0) > 1e-6:
         f.append(f"setpts=PTS/{st.speed:.6f}")
     out_fps = st.fps or (info.fps if abs(st.speed - 1.0) > 1e-6 else None)
@@ -464,7 +469,7 @@ def _common_head(ffmpeg):
     return [ffmpeg, "-hide_banner", "-y", "-nostats", "-filter_threads", "2", "-filter_complex_threads", "2", "-progress", "pipe:1", "-loglevel", "error"]
 
 
-def build_steps(ffmpeg: str, info: MediaInfo, st: EditSettings, out_base: str):
+def build_steps(ffmpeg: str, info: MediaInfo, st: EditSettings, out_base: str, *, map_options=None):
     """書き出し手順を返す。 -> (steps, temp_files)
 
     out_base: 拡張子なしの出力パス（例 C:/x/video_edit）。
@@ -479,6 +484,9 @@ def build_steps(ffmpeg: str, info: MediaInfo, st: EditSettings, out_base: str):
 
     # ---------- 無劣化コピー（カットのみ・キーフレーム単位）
     if st.mode == "copy":
+        if map_options:
+            raise ValueError("地図を重ねるには「圧縮」で「画質で指定」か「目標サイズで指定」を選んでください。")
+
         def copy_cmd(a, b, out):
             c = _common_head(ffmpeg) + ["-ss", f"{a:.3f}", "-threads:v", "4", "-i", info.path, "-t", f"{b - a:.3f}",
                                         "-map", info.video_spec()]
@@ -517,20 +525,31 @@ def build_steps(ffmpeg: str, info: MediaInfo, st: EditSettings, out_base: str):
     vf = video_filters(info, st)
     af = audio_filters(st)
 
+    def make_inset(intervals):
+        if not map_options:
+            return None
+        fps = min(info.fps, st.fps_limit) if st.fps_limit else st.fps or info.fps
+        return map_overlay.MapVideo(map_options, intervals, map_overlay.short_side(info, st), st.speed, fps)
+
     if not st.join or len(segs) == 1:
         for i, (a, b) in enumerate(segs, 1):
             out = out_base + (f"_part{i:02d}" if len(segs) > 1 else "") + ".mp4"
             od = (b - a) / st.speed
             # -t は入力側に付ける（速度変更後の出力時間ではなく元動画の区間長で切るため）
-            cmd = _common_head(ffmpeg) + ["-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-threads:v", "4", "-i", info.path,
-                                          "-map", info.video_spec(), "-vf", ",".join(vf)]
+            cmd = _common_head(ffmpeg) + ["-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-threads:v", "4", "-i", info.path]
+            inset = make_inset([(a, b)])
+            if inset:
+                graph = f"[{info.video_spec()}]" + ",".join(vf) + "[mapbase];" + inset.filter()
+                cmd += inset.input_args() + ["-filter_complex", graph, "-map", "[vout]"]
+            else:
+                cmd += ["-map", info.video_spec(), "-vf", ",".join(vf)]
             if audio:
                 cmd += ["-map", info.audio_spec()]
                 if af:
                     cmd += ["-af", ",".join(af)]
             cmd += _encode_args(st, od, audio) + [out]
             label = f"区間{i}/{len(segs)} を書き出し" if len(segs) > 1 else "書き出し"
-            steps.append(Step(cmd, od, label, out))
+            steps.append(Step(cmd, od, label, out, inset))
         return steps, temps
 
     # 複数区間を結合（filter_complex の trim + concat）
@@ -547,16 +566,24 @@ def build_steps(ffmpeg: str, info: MediaInfo, st: EditSettings, out_base: str):
         fc.append("".join(pads) + f"concat=n={n}:v=1:a=1[vc][ac]")
     else:
         fc.append("".join(pads) + f"concat=n={n}:v=1:a=0[vc]")
-    fc.append("[vc]" + ",".join(vf) + "[vout]")
+    inset = make_inset(segs)
+    if inset and not any(f.startswith("fps=") for f in vf):
+        vf.append(f"fps={info.fps:g}")
+    fc.append("[vc]" + ",".join(vf) + ("[mapbase]" if inset else "[vout]"))
+    if inset:
+        fc.append(inset.filter())
     maps = ["-map", "[vout]"]
     if audio:
         fc.append("[ac]" + (",".join(af) if af else "anull") + "[aout]")
         maps += ["-map", "[aout]"]
     od = output_duration(info, st, segs)
     out = out_base + ".mp4"
-    cmd = _common_head(ffmpeg) + ["-threads:v", "4", "-i", info.path, "-filter_complex", ";".join(fc)] + maps
+    cmd = _common_head(ffmpeg) + ["-threads:v", "4", "-i", info.path]
+    if inset:
+        cmd += inset.input_args()
+    cmd += ["-filter_complex", ";".join(fc)] + maps
     cmd += _encode_args(st, od, audio) + [out]
-    steps.append(Step(cmd, od, f"{n}区間を結合して書き出し", out))
+    steps.append(Step(cmd, od, f"{n}区間を結合して書き出し", out, inset))
     return steps, temps
 
 
@@ -760,15 +787,17 @@ class Runner:
     def __init__(self):
         self.proc: Optional[subprocess.Popen] = None
         self.cancelled = False
+        self.streaming = False
 
     def cancel(self):
         self.cancelled = True
         if self.proc and self.proc.poll() is None:
-            try:
-                self.proc.stdin.write(b"q")
-                self.proc.stdin.flush()
-            except Exception:
-                pass
+            if not self.streaming:
+                try:
+                    self.proc.stdin.write(b"q")
+                    self.proc.stdin.flush()
+                except OSError:
+                    pass
             try:
                 self.proc.terminate()
             except Exception:
@@ -794,6 +823,13 @@ class Runner:
         for idx, step in enumerate(steps):
             if self.cancelled:
                 raise RuntimeError("中止しました")
+            renderer = None
+            self.streaming = step.inset is not None
+            if step.inset:
+                on_progress(idx, len(steps), 0.0, "地図を準備中")
+                renderer = map_overlay.MapRenderer(step.inset, lambda: self.cancelled)
+                if self.cancelled:
+                    raise RuntimeError("中止しました")
             on_progress(idx, len(steps), 0.0, step.label)
             err = deque(maxlen=40)
             self.proc = subprocess.Popen(step.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -805,6 +841,24 @@ class Runner:
 
             th = threading.Thread(target=drain, daemon=True)
             th.start()
+            feed_errors = []
+            feeder = None
+            if step.inset:
+                # stdout carries FFmpeg progress while stdin carries only RGBA frames.
+                def feed():
+                    try:
+                        with self.proc.stdin as pipe:
+                            for data in step.inset.frames(renderer):
+                                if self.cancelled:
+                                    break
+                                pipe.write(data)
+                    except BrokenPipeError:
+                        pass  # FFmpeg may finish a fractional frame early.
+                    except Exception as exc:
+                        feed_errors.append(exc)
+
+                feeder = threading.Thread(target=feed, daemon=True)
+                feeder.start()
             for raw in iter(self.proc.stdout.readline, b""):
                 line = raw.decode("utf-8", errors="replace").strip()
                 if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
@@ -815,6 +869,8 @@ class Runner:
                     except ValueError:
                         pass
             rc = self.proc.wait()
+            if feeder:
+                feeder.join()
             th.join()
             self.proc.stdin.close()
             self.proc.stdout.close()
@@ -823,6 +879,8 @@ class Runner:
                 raise RuntimeError("中止しました")
             if rc != 0:
                 raise RuntimeError(f"ffmpeg がエラー終了しました (code {rc})\n\n" + "\n".join(err))
+            if feed_errors:
+                raise RuntimeError(f"地図の合成に失敗しました。{feed_errors[0]}")
             on_progress(idx, len(steps), 1.0, step.label)
 
 

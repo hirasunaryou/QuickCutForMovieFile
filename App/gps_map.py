@@ -6,14 +6,12 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import webbrowser
 
+from PIL import Image, ImageTk
+
 from App import gps_track as gps
-from App import map_tiles
+from App import map_tiles, map_overlay
+from App.map_overlay import project
 from App import quickcut_core as core
-
-
-def project(lat, lon):
-    lat = math.radians(max(-85.05113, min(85.05113, lat)))
-    return (lon+180)/360, (1-math.asinh(math.tan(lat))/math.pi)/2
 
 
 class GPSMap(ttk.Frame):
@@ -24,10 +22,15 @@ class GPSMap(ttk.Frame):
         self.projected = []
         self.center = (0.5, 0.5)
         self.zoom = 14
+        self.auto_fit = True
         self.started = False
         self.ticket = self.tile_ticket = 0
         self.loaded = core.LatestTask()
         self.tiles = core.LatestTask()
+        self.inset_worker = core.LatestTask()
+        self.inset_ticket = 0
+        self.inset_job = self.inset_key = self.inset_plan = None
+        self.renderer = self.inset_photo = None
         self.events = queue.Queue()
         self.images = {}
         self.scheduled = None
@@ -43,9 +46,8 @@ class GPSMap(ttk.Frame):
         self.save_button.pack(side="left", padx=2)
         ttk.Checkbutton(top, text="道路地図", variable=self.online, command=self.toggle_tiles).pack(side="right")
         ttk.Label(self, textvariable=self.status, wraplength=350).pack(fill="x", pady=3)
-        self.canvas = tk.Canvas(self, width=270, height=175, background="#e9efec", highlightthickness=0)
-        self.canvas.pack(fill="both", expand=True)
-        self.canvas.bind("<Configure>", lambda _: self.draw())
+        self.canvas = tk.Canvas(self, width=270, height=70, background="#e9efec", highlightthickness=0)
+        self.canvas.bind("<Configure>", lambda _: self.fit() if self.auto_fit else self.draw())
         self.canvas.bind("<ButtonPress-1>", self.down)
         self.canvas.bind("<B1-Motion>", self.drag)
         self.canvas.bind("<ButtonRelease-1>", self.up)
@@ -53,28 +55,50 @@ class GPSMap(ttk.Frame):
         for event, step in (("<Button-4>", 1), ("<Button-5>", -1)):
             self.canvas.bind(event, lambda e, d=step: self.zoom_at(d, e.x, e.y))
         self.canvas.bind("<Unmap>", lambda _: self.invalidate_tiles())
-        self.canvas.bind("<Map>", lambda _: self.draw())
-        view = ttk.Frame(self)
+        self.canvas.bind("<Map>", lambda _: self.activate())
+        controls = ttk.Frame(self)
+        controls.pack(side="bottom", fill="x")
+        view = ttk.Frame(controls)
         view.pack(fill="x", pady=2)
+        # Allocate the controls first, leaving the map the remaining height.
+        self.canvas.pack(fill="both", expand=True)
         for label, fn in (("−", lambda: self.zoom_at(-1)), ("＋", lambda: self.zoom_at(1)), ("全経路", self.fit)):
-            ttk.Button(view, text=label, width=6, command=fn).pack(side="left")
+            ttk.Button(view, text=label, width=5 if label == "全経路" else 2, command=fn).pack(side="left")
         self.credit = ttk.Label(view, text="© OpenStreetMap contributors", cursor="hand2", foreground="#286155")
         self.credit.bind("<Button-1>", lambda _: webbrowser.open("https://www.openstreetmap.org/copyright"))
-        ttk.Label(self, textvariable=self.fix_status).pack(anchor="w")
-        trim = ttk.Frame(self)
+        trim = ttk.Frame(controls)
         trim.pack(fill="x", pady=(3, 0))
         ttk.Button(trim, text="開始をここに", command=app.set_in).pack(side="left")
         ttk.Button(trim, text="終了をここに", command=app.set_out).pack(side="left", padx=3)
-        ttk.Label(self, textvariable=self.bounds_text).pack(anchor="w")
+        ttk.Label(trim, textvariable=self.fix_status).pack(side="right")
+        ttk.Label(controls, textvariable=self.bounds_text).pack(anchor="w")
+        panel = ttk.Frame(controls)
+        panel.pack(fill="x", pady=(5, 0))
+        self.inset_enabled = tk.BooleanVar(value=False)
+        self.corner = tk.StringVar(value="右下")
+        self.map_size = tk.StringVar(value="標準")
+        self.inset_toggle = ttk.Checkbutton(panel, text="MP4に地図を重ねる", variable=self.inset_enabled,
+                                            command=self.app.update_estimate, state="disabled")
+        self.inset_toggle.pack(side="left")
+        for label, var, choices in (("位置", self.corner, map_overlay.CORNERS),
+                                    ("サイズ", self.map_size, tuple(map_overlay.SIZES))):
+            ttk.Label(panel, text=label).pack(side="left", padx=(10, 0))
+            box = ttk.Combobox(panel, textvariable=var, values=choices, width=5, state="readonly")
+            box.pack(side="left", padx=(5, 0))
+            box.bind("<<ComboboxSelected>>", lambda _: self.app.update_estimate())
         self.poll_id = self.after(100, self.poll)
 
     def destroy(self):
         self.ticket += 1
+        self.inset_ticket += 1
+        if self.inset_job:
+            self.after_cancel(self.inset_job)
         self.invalidate_tiles()
         self.after_cancel(self.poll_id)
         super().destroy()
 
     def set_video(self, info, original=None):
+        self.reset_inset()
         self.info = info
         companion = Path(info.path).with_suffix(gps.SUFFIX)
         self.source = companion if companion.is_file() else original or info.path
@@ -100,7 +124,7 @@ class GPSMap(ttk.Frame):
 
     def choose(self):
         if not self.info:
-            self.status.set("先に編集する動画を開いてください。")
+            self.status.set("先に動画を開いてください。")
             return
         path = filedialog.askopenfilename(parent=self, title="同じ撮影区間の元動画またはQuickCut GPSを選ぶ",
                                          filetypes=[("GPSファイル・元動画", "*.json *.mp4 *.MP4 *.mov *.MOV"),
@@ -109,6 +133,7 @@ class GPSMap(ttk.Frame):
             self.start(path)
 
     def start(self, path):
+        self.reset_inset()
         self.started = True
         self.ticket += 1
         ticket, info = self.ticket, self.info
@@ -146,6 +171,14 @@ class GPSMap(ttk.Frame):
         try:
             while True:
                 kind, ticket, value = self.events.get_nowait()
+                if kind in ("inset", "inset_error"):
+                    if ticket == self.inset_ticket:
+                        if kind == "inset":
+                            self.renderer = value
+                            self.draw_inset()
+                        else:
+                            self.app.var_est.set(value)
+                    continue
                 if kind in ("tile", "tile_error"):
                     if self.tile_ticket == ticket and self.online.get():
                         if kind == "tile":
@@ -174,12 +207,91 @@ class GPSMap(ttk.Frame):
                         self.projected.append((x, y))
                     self.status.set(f"{len(value.points):,} 測位点　経路をクリックして動画を移動")
                     self.save_button.state(["!disabled"])
+                    self.inset_toggle.state(["!disabled"])
                     self.fit()
         except queue.Empty:
             pass
         self.poll_id = self.after(100, self.poll)
 
+    def reset_inset(self):
+        self.inset_toggle.state(["disabled"])
+        self.inset_enabled.set(False)
+        self.clear_inset()
+        self.app.update_estimate()
+
+    def export_options(self):
+        if self.inset_enabled.get() and self.track:
+            return map_overlay.MapOptions(self.track, self.corner.get(), self.map_size.get(), self.online.get())
+        return None
+
+    def clear_inset(self):
+        self.inset_ticket += 1
+        if self.inset_job:
+            self.after_cancel(self.inset_job)
+            self.inset_job = None
+        self.renderer = self.inset_photo = self.inset_key = self.inset_plan = None
+        self.app.canvas.delete("gps-inset")
+
+    def preview_inset(self, settings, segments):
+        options = self.export_options()
+        if not options or settings.mode == "copy":
+            self.clear_inset()
+            return
+        self.inset_plan = (options, tuple(segments), settings.join, map_overlay.short_side(self.info, settings))
+        self.draw_inset()
+
+    def prepare_inset(self, key):
+        plan = self.inset_plan
+        self.clear_inset()
+        self.inset_plan = plan
+        self.inset_key = key
+        ticket = self.inset_ticket
+
+        def work():
+            try:
+                video = map_overlay.MapVideo(*key, speed=1, fps=30)
+                renderer = map_overlay.MapRenderer(video, lambda: ticket != self.inset_ticket)
+                self.events.put(("inset", ticket, renderer))
+            except Exception as exc:
+                self.events.put(("inset_error", ticket, str(exc)))
+
+        def submit():
+            self.inset_job = None
+            self.inset_worker.submit(work)
+        self.inset_job = self.after(180, submit)
+
+    def draw_inset(self):
+        if not self.inset_plan:
+            return
+        options, segments, join, side = self.inset_plan
+        t = self.app.cur_t
+        if not join:
+            segments = (next((s for s in segments if s[0] <= t < s[1]), segments[0]),)
+        key = (options, segments, side)
+        if self.inset_key != key:
+            self.prepare_inset(key)
+            return
+        scale, x, y, w, h = self.app._disp
+        if not self.renderer or not w or not h:
+            return
+        crop = self.app._get_crop()
+        if crop:
+            x, y = x + scale*crop[0], y + scale*crop[1]
+            w, h = scale*crop[2], scale*crop[3]
+        ratio = min(w, h) / side
+        video = self.renderer.video
+        width, height = max(1, round(video.width*ratio)), max(1, round(video.height*ratio))
+        margin = round(video.margin*ratio)
+        x += w-width-margin if "右" in options.corner else margin
+        y += h-height-margin if "下" in options.corner else margin
+        canvas = self.app.canvas
+        canvas.delete("gps-inset")
+        image = self.renderer.image(t).resize((width, height), Image.Resampling.LANCZOS)
+        self.inset_photo = ImageTk.PhotoImage(image, master=canvas)
+        canvas.create_image(round(x), round(y), anchor="nw", image=self.inset_photo, tags="gps-inset")
+
     def fit(self):
+        self.auto_fit = True
         if not self.projected:
             return
         xs, ys = zip(*self.projected)
@@ -196,6 +308,7 @@ class GPSMap(ttk.Frame):
                 (y-self.center[1])*scale+self.canvas.winfo_height()/2)
 
     def zoom_at(self, delta, x=None, y=None):
+        self.auto_fit = False
         z = max(1, min(19, self.zoom+delta))
         if x is not None:
             factor = (2**-self.zoom - 2**-z)/256
@@ -212,6 +325,7 @@ class GPSMap(ttk.Frame):
             x, y, center = self.press
             scale = 256*2**self.zoom
             if abs(event.x-x)+abs(event.y-y) > 4:
+                self.auto_fit = False
                 self.center = center[0]-(event.x-x)/scale, center[1]-(event.y-y)/scale
                 self.draw()
 
@@ -292,7 +406,7 @@ class GPSMap(ttk.Frame):
             t = self.app.cur_t
             point = self.track.position(t)
             self.marker(point, "#c83d27", "cursor")
-            self.fix_status.set(core.fmt_time(t) + ("　● 撮影位置" if point else "　この時刻は未測位"))
+            self.fix_status.set(core.fmt_time(t) + ("  ● 測位中" if point else "  未測位"))
 
     def update_selection(self):
         self.canvas.delete("bound")
@@ -326,7 +440,8 @@ class GPSMap(ttk.Frame):
     def toggle_tiles(self):
         if self.online.get():
             if not self.track or not messagebox.askyesno("道路地図を表示",
-                    "表示範囲の地図をOpenStreetMapから取得します。地図の範囲が配信元に伝わります。表示しますか？",
+                    "画面表示やMP4への重ね表示に使う地図をOpenStreetMapから取得します。"
+                    "地図の範囲が配信元に伝わります。表示しますか？",
                     parent=self):
                 self.online.set(False)
         if self.online.get():
@@ -334,6 +449,7 @@ class GPSMap(ttk.Frame):
         else:
             self.credit.pack_forget()
         self.draw()
+        self.app.update_estimate()
 
     def invalidate_tiles(self):
         self.tile_ticket += 1

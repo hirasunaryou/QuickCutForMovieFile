@@ -7,9 +7,10 @@ from App import quickcut_core as core
 
 
 class PreviewPlayer:
-    def __init__(self, info, start, box, notify):
+    def __init__(self, info, start, box, notify, rate=1.0):
         self.info = info
         self.start = start
+        self.rate = rate
         self.box = box
         self.notify = notify
         self.stopped = threading.Event()
@@ -36,7 +37,7 @@ class PreviewPlayer:
 
     def _run(self):
         info = self.info
-        fps = min(12.0, info.fps)
+        fps = min(30.0 / self.rate, info.fps)
         scale = min(1, self.box[0] / info.width, self.box[1] / info.height)
         width, height = max(1, round(info.width * scale)), max(1, round(info.height * scale))
         header = f"P6\n{width} {height}\n255\n".encode("ascii")
@@ -63,7 +64,7 @@ class PreviewPlayer:
                         if clock is None:
                             clock = time.monotonic()
                         elapsed = index / fps
-                        if self.stopped.wait(max(0.0, clock + elapsed - time.monotonic())):
+                        if self.stopped.wait(max(0.0, clock + elapsed / self.rate - time.monotonic())):
                             break
                         with self.lock:
                             self.frame = (min(info.duration, self.start + elapsed), header + pixels)

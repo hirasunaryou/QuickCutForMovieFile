@@ -1,4 +1,4 @@
-"""QuickCut - ちょっとした動画編集用デスクトップアプリ (tkinter + ffmpeg)
+"""QuickCut - 動画プレーヤー・編集アプリ (tkinter + ffmpeg)
 
 機能: 区間切り出し（複数区間の結合/個別）・画面トリミング（ドラッグ指定）・
       解像度変更・FPS変更・早送り/スロー・音声削除・容量圧縮（画質指定/目標サイズ/無劣化カット）・
@@ -15,7 +15,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from App import __version__ as VERSION
+from App import APP_NAME, __version__ as VERSION
 from App import gopro_recovery
 from App import quickcut_core as core
 from App import studio_ui as ui
@@ -23,7 +23,7 @@ from App.gps_map import GPSMap
 from App.preview_player import PreviewPlayer
 from App.sequence_core import is_same_output
 
-APP_NAME = "QuickCut"
+RATES = ("0.25×", "0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×", "4×", "8×")
 
 # ドラッグ&ドロップ（tkinterdnd2 が入っていれば有効）
 try:
@@ -52,6 +52,10 @@ class App(_TkBase):
         self.minsize(min(width, 940), min(height, 600))
         self.family = ui.configure(self)
         self._player = None
+        self.editing = False
+        self.fullscreen = False
+        self._resume_after = None
+        self._play_after_drag = False
         self._load_id = 0
         self._loading = False
         self._frame_tasks = core.LatestTask()
@@ -94,59 +98,81 @@ class App(_TkBase):
         root.pack(fill="both", expand=True)
         root.columnconfigure(0, weight=1)
         root.rowconfigure(1, weight=1)
-        ui.header(root, self.family, self.ask_open, self.open_compare, self.open_sequence).grid(
-            row=0, column=0, columnspan=2, sticky="ew")
-        left = ttk.Frame(root, padding=(14, 10, 8, 4))
+        self.header = ui.header(root, self)
+        self.header.grid(row=0, column=0, columnspan=2, sticky="ew")
+        left = self.viewer = ttk.Frame(root, padding=(14, 8, 14, 8))
         left.grid(row=1, column=0, sticky="nsew")
         left.columnconfigure(0, weight=1)
         left.rowconfigure(1, weight=1)
-        caption = ttk.Frame(left)
+        caption = self.caption = ttk.Frame(left)
         caption.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         caption.columnconfigure(0, weight=1)
-        self.var_source = tk.StringVar(value="プレビュー")
+        self.var_source = tk.StringVar(value="動画プレーヤー")
         ttk.Label(caption, textvariable=self.var_source, style="Section.TLabel", width=1).grid(row=0, column=0, sticky="ew")
-        self.btn_play_source = ttk.Button(caption, text="元動画を再生", command=self.play_source, state="disabled")
+        self.btn_play_source = ttk.Button(caption, text="外部プレーヤーで開く", command=self.play_source, state="disabled")
         self.btn_play_source.grid(row=0, column=1)
-        ttk.Button(caption, text="GPS地図", command=lambda: self.tabs.select(self.gps_map)).grid(row=0, column=2, padx=(4, 0))
+        self.btn_expand = ttk.Button(caption, text="全画面  F", command=self.toggle_fullscreen)
+        self.btn_expand.grid(row=0, column=2, padx=(5, 0))
         self.canvas = tk.Canvas(left, width=200, height=140, bg=ui.STAGE, highlightthickness=0)
         self.canvas.grid(row=1, column=0, sticky="nsew")
         self.canvas.bind("<Configure>", self._resize_preview)
         self.canvas.bind("<ButtonPress-1>", self._preview_press)
+        self.canvas.bind("<Double-Button-1>", self._double_click)
         self.canvas.bind("<B1-Motion>", self._crop_drag)
         self.canvas.bind("<ButtonRelease-1>", self._crop_release)
         self.var_info = tk.StringVar(value="MP4・MOV・GoProのLRVなど")
-        ttk.Label(left, textvariable=self.var_info, style="Hint.TLabel", width=1).grid(row=2, column=0, sticky="ew", pady=(3, 6))
         times = ttk.Frame(left)
-        times.grid(row=3, column=0, sticky="ew")
-        ttk.Label(times, text="タイムライン", style="Section.TLabel").pack(side="left")
+        times.grid(row=2, column=0, sticky="ew", pady=(5, 0))
+        ttk.Label(times, textvariable=self.var_info, style="Hint.TLabel", width=1).pack(side="left", fill="x", expand=True)
         self.var_time = tk.StringVar(value="00:00:00.00 / 00:00:00.00")
         ttk.Label(times, textvariable=self.var_time, style="Time.TLabel").pack(side="right")
         self.timeline = tk.Canvas(left, height=28, bg=ui.PAPER, highlightthickness=0, takefocus=True)
         self.timeline.grid(row=4, column=0, sticky="ew")
         self.timeline.bind("<Configure>", lambda _: self._draw_timeline())
-        self.timeline.bind("<Button-1>", self._timeline_seek)
+        self.timeline.bind("<Button-1>", self._timeline_press)
         self.timeline.bind("<B1-Motion>", self._timeline_seek)
+        self.timeline.bind("<ButtonRelease-1>", self._timeline_release)
         nav = ttk.Frame(left)
-        nav.grid(row=5, column=0, sticky="ew", pady=(0, 6))
-        self.btn_preview = ttk.Button(nav, text="▶ 無音再生", state="disabled", command=self.toggle_play)
-        self.btn_preview.pack(side="left", padx=(0, 4))
+        nav.grid(row=5, column=0, sticky="ew")
+        self.btn_preview = ttk.Button(nav, text="▶ 無音再生", width=9, style="Transport.TButton",
+                                      state="disabled", command=self.toggle_play)
+        self.btn_preview.pack(side="left", padx=(0, 6))
         for txt, d in (("−1秒", -1), ("−1コマ", "f-"), ("+1コマ", "f+"), ("+1秒", 1)):
-            ttk.Button(nav, text=txt, width=6, command=lambda d=d: self.step(d)).pack(side="left", padx=(0, 2))
+            ttk.Button(nav, text=txt, width=6, style="Step.TButton",
+                       command=lambda d=d: self.step(d)).pack(side="left", padx=(0, 2))
+        ttk.Label(nav, text="再生速度", style="Hint.TLabel").pack(side="left", padx=(8, 4))
+        self.play_rate = tk.StringVar(value="1×")
+        self.rate_box = ttk.Combobox(nav, textvariable=self.play_rate, values=RATES, state="readonly", width=6)
+        self.rate_box.pack(side="left")
+        self.rate_box.bind("<<ComboboxSelected>>", self.change_rate)
         self.var_jump = tk.StringVar()
-        ttk.Button(nav, text="時刻へ移動", command=self.jump_to).pack(side="right")
-        e = ttk.Entry(nav, textvariable=self.var_jump, width=10)
+        jump = self.jump = ttk.Frame(nav)
+        jump.pack(side="right")
+        ttk.Button(jump, text="時刻へ移動", command=self.jump_to).pack(side="right")
+        e = ttk.Entry(jump, textvariable=self.var_jump, width=10)
         e.pack(side="right", padx=3)
         e.bind("<Return>", lambda _: self.jump_to())
+        self.btn_exit = ttk.Button(nav, text="全画面を終了  Esc", command=self.toggle_fullscreen)
+        self.player_actions = ttk.Frame(left)
+        self.player_actions.grid(row=6, column=0, sticky="ew", pady=(6, 0))
+        self.var_player_hint = tk.StringVar()
+        ttk.Label(self.player_actions, textvariable=self.var_player_hint, style="Hint.TLabel",
+                  width=1).pack(side="left", expand=True, fill="x")
+        ttk.Button(self.player_actions, text="開始をここに  I", command=self.set_in).pack(side="left")
+        ttk.Button(self.player_actions, text="終了をここに  O", command=self.set_out).pack(side="left", padx=4)
+        ttk.Button(self.player_actions, text="切り出しへ  →", style="Accent.TButton",
+                   command=self.show_trim).pack(side="left")
 
-        right = ttk.Frame(root, padding=(6, 10, 14, 4))
+        right = self.settings = ttk.Frame(root, padding=(0, 8, 14, 4))
         right.grid(row=1, column=1, sticky="nsew")
-        ttk.Label(right, text="編集設定", style="Section.TLabel").pack(anchor="w", pady=(2, 7))
+        ttk.Label(right, text="書き出す範囲と形式", style="Section.TLabel").pack(anchor="w", pady=(2, 5))
         tabs = self.tabs = ttk.Notebook(right)
         tabs.pack(fill="both", expand=True)
         trim, quality, picture = (ttk.Frame(tabs, padding=8) for _ in range(3))
         for label, frame in (("切り出し", trim), ("圧縮", quality), ("画面・速度", picture)):
             tabs.add(frame, text=label)
-        tabs.select(quality)
+        self.trim_tab, self.picture_tab = trim, picture
+        tabs.select(trim)
         seg = ttk.Frame(trim)
         seg.pack(fill="both", expand=True)
         seg.columnconfigure(0, weight=1)
@@ -193,7 +219,7 @@ class App(_TkBase):
         cf = ttk.LabelFrame(picture, text="画面の切り抜き", padding=6)
         cf.pack(fill="x", pady=(6, 0))
         self.var_crop_on = tk.BooleanVar(value=False)
-        ttk.Checkbutton(cf, text="有効（プレビュー上をドラッグして範囲指定）", variable=self.var_crop_on,
+        ttk.Checkbutton(cf, text="映像をドラッグして切り抜く", variable=self.var_crop_on,
                         command=self._crop_changed).grid(row=0, column=0, columnspan=8, sticky="w")
         self.var_cx, self.var_cy, self.var_cw, self.var_ch = (tk.IntVar(value=0) for _ in range(4))
         for i, (lab, var) in enumerate((("X", self.var_cx), ("Y", self.var_cy), ("幅", self.var_cw),
@@ -209,11 +235,11 @@ class App(_TkBase):
         ttk.Combobox(cf, textvariable=self.var_aspect, state="readonly", width=8,
                      values=["自由", "16:9", "9:16", "4:3", "1:1"]).grid(row=2, column=2, columnspan=2,
                                                                          sticky="w", pady=(4, 0))
-        ttk.Button(cf, text="全画面に戻す", command=self.crop_reset).grid(row=2, column=4, columnspan=4,
+        ttk.Button(cf, text="切り抜きを解除", command=self.crop_reset).grid(row=2, column=4, columnspan=4,
                                                                     sticky="w", pady=(4, 0))
 
         # サイズ・FPS・速度
-        vf = ttk.LabelFrame(picture, text="解像度・再生速度", padding=6)
+        vf = ttk.LabelFrame(picture, text="書き出す映像の設定", padding=6)
         vf.pack(fill="x", pady=(6, 0))
         ttk.Label(vf, text="解像度（高さ）").grid(row=0, column=0, sticky="w")
         self.var_height = tk.StringVar(value="最大1080p")
@@ -225,7 +251,7 @@ class App(_TkBase):
         ttk.Combobox(vf, textvariable=self.var_fps, width=9,
                      values=["最大30", "元のまま", "60", "30", "29.97", "25", "24", "15", "10", "5"]
                      ).grid(row=0, column=3, sticky="w", padx=4)
-        ttk.Label(vf, text="再生速度（倍）").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Label(vf, text="出力速度（倍）").grid(row=1, column=0, sticky="w", pady=(6, 0))
         self.var_speed = tk.StringVar(value="1")
         sc = ttk.Combobox(vf, textvariable=self.var_speed, width=10,
                           values=["0.25", "0.5", "0.75", "1", "1.25", "1.5", "2", "4", "8", "16", "32"])
@@ -290,7 +316,7 @@ class App(_TkBase):
         tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
 
         # 出力
-        of = ttk.LabelFrame(root, text="書き出し", padding=(10, 4))
+        of = self.output = ttk.LabelFrame(root, text="書き出し", padding=(10, 4))
         of.grid(row=2, column=0, columnspan=2, sticky="ew", padx=14, pady=(2, 8))
         of.columnconfigure(1, weight=2)
         of.columnconfigure(3, weight=1)
@@ -317,6 +343,7 @@ class App(_TkBase):
         ttk.Label(of, textvariable=self.var_status, width=1).grid(row=2, column=1, columnspan=3, sticky="ew", padx=6)
 
         self._mode_changed()
+        self.set_editing(False)
         for v in (self.var_height, self.var_fps, self.var_target, self.var_mute, self.var_in, self.var_out):
             v.trace_add("write", lambda *a: self.update_estimate())
 
@@ -327,8 +354,64 @@ class App(_TkBase):
             self.drop_target_register(DND_FILES)
             self.dnd_bind("<<Drop>>", self._on_drop)
 
+    def set_editing(self, editing):
+        if self.fullscreen:
+            self.toggle_fullscreen()
+        self.editing = editing
+        for i, button in enumerate(self.mode_buttons):
+            button.state(["selected" if i == int(editing) else "!selected"])
+        if editing:
+            self.player_actions.grid_remove()
+            self.settings.grid()
+            self.output.grid()
+            self.jump.pack_forget()
+        else:
+            self.settings.grid_remove()
+            self.output.grid_remove()
+            self.player_actions.grid()
+            self.jump.pack(side="right")
+        self.canvas.focus_set()
+        self._update_cursor()
+        self._draw_crop()
+
+    def show_trim(self):
+        self.tabs.select(self.trim_tab)
+        self.set_editing(True)
+
+    def show_gps(self):
+        self.tabs.select(self.gps_map)
+        self.set_editing(True)
+        self.gps_map.activate()
+
+    def toggle_fullscreen(self):
+        self.fullscreen = not self.fullscreen
+        self.attributes("-fullscreen", self.fullscreen)
+        if self.fullscreen:
+            for frame in (self.header, self.caption, self.settings, self.output, self.player_actions):
+                frame.grid_remove()
+            self.viewer.configure(padding=(0, 0, 0, 6))
+            self.btn_exit.pack(side="right", padx=6)
+        else:
+            self.viewer.configure(padding=(14, 8, 14, 8))
+            self.btn_exit.pack_forget()
+            self.header.grid()
+            self.caption.grid()
+            self.set_editing(self.editing)
+        self._update_cursor()
+        self._draw_crop()
+        self.canvas.focus_set()
+
+    def cropping(self):
+        return self.editing and not self.fullscreen and self.tabs.select() == str(self.picture_tab)
+
+    def _update_cursor(self):
+        self.canvas.configure(cursor="crosshair" if self.cropping() else "hand2")
+
     def _tab_changed(self, _event):
+        self._update_cursor()
         if self.tabs.select() == str(self.gps_map):
+            if not self.editing:
+                self.set_editing(True)
             self.gps_map.activate()
 
     def _bind_keys(self):
@@ -342,6 +425,14 @@ class App(_TkBase):
                 return "break"
             return h
         self.bind_all("<space>", guard(self.toggle_play))
+        self.bind_all("<KeyPress-f>", guard(self.toggle_fullscreen))
+        self.bind("<Escape>", lambda _: self.fullscreen and self.toggle_fullscreen())
+        self.bind("<Control-o>", lambda _: self.ask_open())
+        if sys.platform == "darwin":
+            self.bind("<Command-o>", lambda _: self.ask_open())
+        self.bind_all("<bracketleft>", guard(lambda: self.adjust_rate(-1)))
+        self.bind_all("<bracketright>", guard(lambda: self.adjust_rate(1)))
+        self.bind_all("<KeyPress-1>", guard(lambda: self.adjust_rate(0)))
         self.bind_all("<KeyPress-i>", guard(self.set_in))
         self.bind_all("<KeyPress-o>", guard(self.set_out))
         self.bind_all("<KeyPress-a>", guard(self.add_segment))
@@ -438,6 +529,7 @@ class App(_TkBase):
                                             filetypes=[("MP4", "*.mp4")])
         if not path:
             return
+        self.set_editing(True)
         runner = self.runner = core.Runner()
         self.btn_export.state(["disabled"])
         self.btn_cancel.state(["!disabled"])
@@ -457,6 +549,8 @@ class App(_TkBase):
     def _accept_file(self, info, frame):
         self.info = info
         self._preview_error = None
+        self.play_rate.set("1×")
+        self.var_jump.set("")
         self.segments.clear()
         self._refresh_list()
         self.var_in.set("")
@@ -476,21 +570,36 @@ class App(_TkBase):
         self.btn_preview.state(["!disabled"])
         self.btn_export.state(["!disabled"])
         self.prog["value"] = 0
-        self.var_status.set("低解像度のLRVを開きました" if name.lower().endswith(".lrv") else "編集できます")
+        self.var_status.set("低解像度のLRVを開きました" if name.lower().endswith(".lrv") else "再生・編集できます")
         self._update_time_label()
         self._show_frame(frame)
         self.update_estimate()
 
+    def change_rate(self, _event=None):
+        self.canvas.focus_set()
+        if self._player:
+            self._stop_player()
+            self.toggle_play()
+
+    def adjust_rate(self, direction):
+        i = RATES.index(self.play_rate.get())
+        self.play_rate.set(RATES[max(0, min(len(RATES)-1, i+direction))] if direction else "1×")
+        self.change_rate()
+
     def _stop_player(self):
+        if self._resume_after:
+            self.after_cancel(self._resume_after)
+            self._resume_after = None
         if self._player:
             self._player.stop()
             self._player = None
-            self.btn_preview.configure(text="▶ 無音再生")
+        self.btn_preview.configure(text="▶ 無音再生")
 
     def toggle_play(self):
         if not self.info or self._loading:
             return
-        if self._player:
+        self.canvas.focus_set()
+        if self._player or self._resume_after:
             self._stop_player()
             self._request_frame()
             return
@@ -500,7 +609,8 @@ class App(_TkBase):
         if self._frame_after:
             self.after_cancel(self._frame_after)
             self._frame_after = None
-        self._player = PreviewPlayer(self.info, self.cur_t, self._preview_size(), self._q.put)
+        self._player = PreviewPlayer(self.info, self.cur_t, self._preview_size(), self._q.put,
+                                     rate=float(self.play_rate.get()[:-1]))
         self.btn_preview.configure(text="一時停止")
         self._player.play()
 
@@ -533,28 +643,49 @@ class App(_TkBase):
         self.canvas.delete("all")
         self._disp = (1.0, 0, 0, 0, 0)
         cx, cy = w // 2, h // 2
-        self.canvas.create_rectangle(cx-26, cy-48, cx+26, cy-12, outline="#71b9ab", width=2)
-        self.canvas.create_polygon(cx-6, cy-40, cx-6, cy-20, cx+10, cy-30, fill="#9bd8ca")
+        self.canvas.create_image(cx, cy-36, image=self.icons[1])
         self.canvas.create_text(cx, cy+14, text=text or "クリックして動画を開く", fill="white",
                                 font=(self.family, 13, "bold"))
         if text is None and self.has_dnd:
             self.canvas.create_text(cx, cy+44, text="ここにドラッグ＆ドロップもできます", fill="#b2c9c7")
 
     def _resize_preview(self, _event):
-        self._stop_player()
         if self._loading or not self.info:
             self._placeholder("映像を読み込み中…" if self._loading else None)
+        elif self._player or self._resume_after:
+            self._stop_player()
+            self.btn_preview.configure(text="一時停止")
+            def resume():
+                self._resume_after = None
+                self.toggle_play()
+            self._resume_after = self.after(140, resume)
         else:
             self._request_frame()
 
     def _preview_press(self, event):
         if self._loading:
             return
-        if self.info:
+        if not self.info:
+            self.ask_open()
+        elif self.cropping():
             self._stop_player()
             self._crop_press(event)
         else:
-            self.ask_open()
+            self.toggle_play()
+
+    def _double_click(self, event):
+        if self.info and not self.cropping():
+            self.toggle_play()  # Undo the first click's playback toggle.
+            self.toggle_fullscreen()
+
+    def _timeline_press(self, event):
+        self._play_after_drag = not self.editing and bool(self._player or self._resume_after)
+        self._timeline_seek(event)
+
+    def _timeline_release(self, _event):
+        if self._play_after_drag and self.info and self.cur_t < self.info.duration - 1/self.info.fps:
+            self.toggle_play()
+        self._play_after_drag = False
 
     def _timeline_seek(self, event):
         if self.info and not self._loading:
@@ -565,22 +696,25 @@ class App(_TkBase):
         c = self.timeline
         c.delete("all")
         x0, x1 = 8, max(9, c.winfo_width() - 8)
-        c.create_rectangle(x0, 8, x1, 20, fill="#cad8d5", outline="")
-        if not self.info:
+        c.create_line(x0, 14, x1, 14, fill="#c7d5da", width=7, capstyle="round")
+        if not self.info or self.info.duration <= 0:
             return
         def pixel(t):
             return x0 + (x1-x0) * min(1, max(0, t / self.info.duration))
+        x = pixel(self.cur_t)
+        c.create_line(x0, 14, x, 14, fill=ui.TEAL, width=7, capstyle="round")
         for a, b in self.segments:
-            c.create_rectangle(pixel(a), 8, pixel(b), 20, fill=ui.TEAL, outline="")
+            c.create_rectangle(pixel(a), 7, pixel(b), 21, fill="#33ab9a", outline="")
         try:
             draft = self._draft_range()
         except ValueError:
             draft = None
         if draft:
-            c.create_rectangle(pixel(draft[0]), 8, pixel(draft[1]), 20, fill="#65bca9", outline="")
-        x = pixel(self.cur_t)
-        c.create_line(x, 3, x, 25, fill=ui.INK, width=2)
-        c.create_polygon(x-4, 2, x+4, 2, x, 8, fill=ui.INK)
+            start, end = map(pixel, draft)
+            c.create_rectangle(start, 7, end, 21, fill="#75dfc3", outline="")
+            for boundary in (start, end):
+                c.create_line(boundary, 4, boundary, 24, fill=ui.TEAL, width=3)
+        c.create_oval(x-7, 7, x+7, 21, fill=ui.INK, outline="white", width=2)
 
     def seek(self, t: float):
         if not self.info or self._loading:
@@ -649,6 +783,7 @@ class App(_TkBase):
         self.canvas.delete("all")
         self.canvas.create_image(ox, oy, anchor="nw", image=img, tags="img")
         self._draw_crop()
+        self.gps_map.draw_inset()
 
     # ================================================================ トリミング（クロップ）
     def crop_reset(self):
@@ -909,14 +1044,22 @@ class App(_TkBase):
         if self._compare_win and self._compare_win.winfo_exists():
             self._compare_win.update_estimate()
         if not self.info:
+            self.var_player_hint.set("動画を開くと、映像をクリックして再生できます。")
             return
+        self.var_player_hint.set("Space  再生・一時停止      ,  .  コマ送り      [  ]  速度変更      1  等速")
+        if self.var_in.get() or self.var_out.get() or self.segments:
+            self.var_player_hint.set(f"開始  {self.var_in.get() or '先頭'}    →    終了  {self.var_out.get() or '末尾'}"
+                                     + (f"    登録済み {len(self.segments)} 区間" if self.segments else ""))
         try:
             st = self._collect()
             segs = core.norm_segments(self.info, st)
             d = core.output_duration(self.info, st, segs)
         except ValueError as exc:
+            self.gps_map.clear_inset()
             self.var_est.set(str(exc))
+            self.var_player_hint.set(str(exc))
             return
+        self.gps_map.preview_inset(st, segs)
         n = len(segs)
         files = 1 if (st.join or n == 1) else n
         scope = f"{n}区間" if st.segments else "動画全体"
@@ -924,6 +1067,8 @@ class App(_TkBase):
         if st.mode == "size":
             txt += f" / 約 {st.target_mb:g}MB 目標"
         fmt = "元の形式" if st.mode == "copy" else ("H.264" if st.codec == "libx264" else "H.265") + " MP4"
+        if self.gps_map.export_options():
+            fmt += "（地図付き）" if st.mode != "copy" else "（無劣化カットでは地図を合成できません）"
         self.var_est.set(f"{fmt}  ·  {txt}")
 
     def export(self):
@@ -938,6 +1083,9 @@ class App(_TkBase):
             messagebox.showwarning(APP_NAME, str(e))
             return
         if st.mode == "copy":
+            if self.gps_map.export_options():
+                messagebox.showwarning(APP_NAME, "地図を重ねるには「圧縮」で「画質で指定」か「目標サイズで指定」を選んでください。")
+                return
             if not messagebox.askyesno(APP_NAME, "無劣化カットでは元の映像形式を保持します。HEVC動画はHEVCのままです。\n"
                                                  "画面の切り抜き・解像度・FPS・速度も元のまま書き出しますか？"):
                 return
@@ -948,7 +1096,7 @@ class App(_TkBase):
         base = os.path.join(outdir, name)
         try:
             os.makedirs(outdir, exist_ok=True)
-            steps, temps = core.build_steps(self.ffmpeg, self.info, st, base)
+            steps, temps = core.build_steps(self.ffmpeg, self.info, st, base, map_options=self.gps_map.export_options())
         except (ValueError, OSError) as e:
             messagebox.showwarning(APP_NAME, str(e))
             return
@@ -1007,8 +1155,8 @@ class App(_TkBase):
                         continue
                     self._loading = False
                     if kind == "opened":
-                        self._accept_file(msg[2], msg[3])
                         self.gps_map.set_video(msg[2], msg[5])
+                        self._accept_file(msg[2], msg[3])
                         if msg[4] != self._preview_size():
                             self._request_frame()
                     else:
@@ -1034,6 +1182,7 @@ class App(_TkBase):
                         self._stop_player()
                         if msg[2]:
                             self.var_status.set(msg[2])
+                            self.var_player_hint.set(msg[2])
                         else:
                             self.seek(self.info.duration)
                 elif kind == "frame":
@@ -1076,7 +1225,7 @@ class App(_TkBase):
                         messagebox.showerror(APP_NAME, msg[1][-3000:])
         except queue.Empty:
             pass
-        self._poll_id = self.after(100, self._poll_queue)
+        self._poll_id = self.after(16 if self._player else 70, self._poll_queue)
 
 
 def main():

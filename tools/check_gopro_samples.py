@@ -34,7 +34,7 @@ def check_sample(app, source, output_dir, dialogs):
         raise RuntimeError("The requested video did not open")
 
     if source.name == "max-360mode.mp4":
-        app.tabs.select(app.gps_map)
+        app.show_gps()
         wait_for(lambda: app.gps_map.track is not None)
         if not app.gps_map.track.points:
             raise RuntimeError("Expected GPS points in the official MAX sample")
@@ -53,6 +53,11 @@ def check_sample(app, source, output_dir, dialogs):
     start = (app.info.duration - length) / 2
     app.var_in.set(f"{start:.4f}")
     app.var_out.set(f"{start + length:.4f}")
+    if source.name == "max-360mode.mp4":
+        app.gps_map.inset_toggle.invoke()
+        wait_for(lambda: bool(app.canvas.find_withtag("gps-inset")))
+        if app.gps_map.online.get():
+            raise RuntimeError("Expected a local map by default")
     app.var_outdir.set(str(output_dir))
     app.var_outname.set("share")
     app.btn_export.invoke()

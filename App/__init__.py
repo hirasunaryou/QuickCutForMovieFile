@@ -1,3 +1,4 @@
-"""QuickCut desktop video editor."""
+"""Desktop video player and editor."""
 
-__version__ = "1.5.0"
+APP_NAME = "QuickCut Studio"
+__version__ = "1.6.0"

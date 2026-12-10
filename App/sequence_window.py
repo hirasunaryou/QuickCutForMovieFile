@@ -6,6 +6,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from App import APP_NAME
 from App import quickcut_core as core
 from App import sequence_core as seq
 
@@ -16,7 +17,7 @@ class SequenceWindow(tk.Toplevel):
     def __init__(self, app):
         super().__init__(app)
         self.app=app; self.ff=app.ffmpeg
-        self.title('QuickCut | 連結・キャプション'); self.minsize(630,550)
+        self.title(f'{APP_NAME}  ·  連結・キャプション'); self.minsize(630,550)
         self.loading = False
         self.infos=[]; self.caps=[]; self.runner=None; self.last=None; self.q=queue.Queue(); self.poll_id=None
         self.fps=tk.StringVar(value='30'); self.res=tk.StringVar(value='横 720p')

@@ -2,5 +2,5 @@ imageio-ffmpeg>=0.5
 # optional: drag & drop support
 tkinterdnd2>=0.4
 
-# Caption rendering
+# Captions, interface icons and GPS maps
 Pillow>=10.3
