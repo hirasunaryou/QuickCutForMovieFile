@@ -14,3 +14,5 @@ ffmpeg/
 *.360
 *.mkv
 .quickcut_*/
+
+*.quickcut-gps.json

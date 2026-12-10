@@ -364,7 +364,7 @@ class CompareWindow(tk.Toplevel):
         ttk.Label(of, textvariable=self.var_status, wraplength=320).grid(row=6, column=0, columnspan=3, sticky="w")
 
         self.protocol("WM_DELETE_WINDOW", self._close)
-        self.after(100, self._poll)
+        self._poll_id = self.after(100, self._poll)
 
     # ------------------------------------------------------------------
     def on_loaded(self, panel):
@@ -584,11 +584,12 @@ class CompareWindow(tk.Toplevel):
         except queue.Empty:
             pass
         if self.winfo_exists():
-            self.after(100, self._poll)
+            self._poll_id = self.after(100, self._poll)
 
     def _close(self):
         if self.runner and not messagebox.askyesno("2画面比較", "書き出し中です。中止して閉じますか？", parent=self):
             return
+        self.after_cancel(self._poll_id)
         self.cancel()
         self.app._compare_win = None
         self.destroy()

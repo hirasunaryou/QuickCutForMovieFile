@@ -19,6 +19,7 @@ from App import __version__ as VERSION
 from App import gopro_recovery
 from App import quickcut_core as core
 from App import studio_ui as ui
+from App.gps_map import GPSMap
 from App.preview_player import PreviewPlayer
 from App.sequence_core import is_same_output
 
@@ -75,7 +76,7 @@ class App(_TkBase):
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self._close_main)
         self._bind_keys()
-        self.after(100, self._poll_queue)
+        self._poll_id = self.after(100, self._poll_queue)
 
         if not self.ffmpeg:
             messagebox.showwarning(
@@ -106,6 +107,7 @@ class App(_TkBase):
         ttk.Label(caption, textvariable=self.var_source, style="Section.TLabel", width=1).grid(row=0, column=0, sticky="ew")
         self.btn_play_source = ttk.Button(caption, text="元動画を再生", command=self.play_source, state="disabled")
         self.btn_play_source.grid(row=0, column=1)
+        ttk.Button(caption, text="GPS地図", command=lambda: self.tabs.select(self.gps_map)).grid(row=0, column=2, padx=(4, 0))
         self.canvas = tk.Canvas(left, width=200, height=140, bg=ui.STAGE, highlightthickness=0)
         self.canvas.grid(row=1, column=0, sticky="nsew")
         self.canvas.bind("<Configure>", self._resize_preview)
@@ -139,7 +141,7 @@ class App(_TkBase):
         right = ttk.Frame(root, padding=(6, 10, 14, 4))
         right.grid(row=1, column=1, sticky="nsew")
         ttk.Label(right, text="編集設定", style="Section.TLabel").pack(anchor="w", pady=(2, 7))
-        tabs = ttk.Notebook(right)
+        tabs = self.tabs = ttk.Notebook(right)
         tabs.pack(fill="both", expand=True)
         trim, quality, picture = (ttk.Frame(tabs, padding=8) for _ in range(3))
         for label, frame in (("切り出し", trim), ("圧縮", quality), ("画面・速度", picture)):
@@ -283,6 +285,10 @@ class App(_TkBase):
         self.lbl_mode_hint = ttk.Label(qf, text="", style="Hint.TLabel", wraplength=380, justify="left")
         self.lbl_mode_hint.grid(row=4, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
+        self.gps_map = GPSMap(tabs, self)
+        tabs.add(self.gps_map, text="GPS地図")
+        tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
+
         # 出力
         of = ttk.LabelFrame(root, text="書き出し", padding=(10, 4))
         of.grid(row=2, column=0, columnspan=2, sticky="ew", padx=14, pady=(2, 8))
@@ -314,9 +320,16 @@ class App(_TkBase):
         for v in (self.var_height, self.var_fps, self.var_target, self.var_mute, self.var_in, self.var_out):
             v.trace_add("write", lambda *a: self.update_estimate())
 
+        for var in (self.var_in, self.var_out):
+            var.trace_add("write", lambda *_: self.gps_map.update_selection())
+
         if HAS_DND:
             self.drop_target_register(DND_FILES)
             self.dnd_bind("<<Drop>>", self._on_drop)
+
+    def _tab_changed(self, _event):
+        if self.tabs.select() == str(self.gps_map):
+            self.gps_map.activate()
 
     def _bind_keys(self):
         def guard(fn):
@@ -345,6 +358,9 @@ class App(_TkBase):
                 window.lift()
                 messagebox.showinfo(APP_NAME, "書き出し中です。完了を待つか「中止」を押してから閉じてください。", parent=window)
                 return
+        self.after_cancel(self._poll_id)
+        if self._frame_after is not None:
+            self.after_cancel(self._frame_after)
         self._stop_player()
         self.destroy()
 
@@ -384,7 +400,7 @@ class App(_TkBase):
         if files:
             self.load_file(files[0])
 
-    def load_file(self, path: str):
+    def load_file(self, path: str, *, gps_source=None):
         if not self.ffmpeg:
             messagebox.showerror(APP_NAME, "ffmpeg が見つからないため開けません。")
             return
@@ -404,7 +420,7 @@ class App(_TkBase):
         def work():
             try:
                 info, frame = core.open_media(self.ffmpeg, path, width, height)
-                self._q.put(("opened", ticket, info, frame, (width, height)))
+                self._q.put(("opened", ticket, info, frame, (width, height), gps_source))
             except Exception as exc:
                 detail = str(exc)
                 repairable = "moov atom not found" in detail.lower() and gopro_recovery.supported(path)
@@ -432,7 +448,7 @@ class App(_TkBase):
             try:
                 duration = gopro_recovery.recover(self.ffmpeg, source, path, runner,
                     lambda i, n, r, label: self._q.put(("prog", i, n, r, label)))
-                self._q.put(("recovered", path, duration))
+                self._q.put(("recovered", path, duration, source))
             except Exception as exc:
                 self._q.put(("error", str(exc)))
 
@@ -590,6 +606,8 @@ class App(_TkBase):
             messagebox.showwarning(APP_NAME, "時刻は 90 / 1:30 / 00:01:30.5 のように入力してください。")
 
     def _update_time_label(self):
+        if self.gps_map.winfo_ismapped():
+            self.gps_map.update_position()
         self._draw_timeline()
         dur = self.info.duration if self.info else 0
         self.var_time.set(f"{core.fmt_time(self.cur_t)} / {core.fmt_time(dur)}")
@@ -990,6 +1008,7 @@ class App(_TkBase):
                     self._loading = False
                     if kind == "opened":
                         self._accept_file(msg[2], msg[3])
+                        self.gps_map.set_video(msg[2], msg[5])
                         if msg[4] != self._preview_size():
                             self._request_frame()
                     else:
@@ -1005,7 +1024,7 @@ class App(_TkBase):
                             messagebox.showerror("動画を開けませんでした", msg[2], parent=self)
                 elif kind == "recovered":
                     self._finish()
-                    self.load_file(msg[1])
+                    self.load_file(msg[1], gps_source=msg[3])
                     messagebox.showinfo("復旧コピーを保存しました",
                                         f"映像と音声を確認した区間は先頭から {core.fmt_time(msg[2])} です。"
                                         "\n復旧コピーを開きます。共有用MP4は通常の「書き出す」で保存できます。",
@@ -1057,7 +1076,7 @@ class App(_TkBase):
                         messagebox.showerror(APP_NAME, msg[1][-3000:])
         except queue.Empty:
             pass
-        self.after(100, self._poll_queue)
+        self._poll_id = self.after(100, self._poll_queue)
 
 
 def main():

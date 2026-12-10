@@ -33,6 +33,12 @@ def check_sample(app, source, output_dir, dialogs):
     if Path(app.info.path) != source or app._photo is None:
         raise RuntimeError("The requested video did not open")
 
+    if source.name == "max-360mode.mp4":
+        app.tabs.select(app.gps_map)
+        wait_for(lambda: app.gps_map.track is not None)
+        if not app.gps_map.track.points:
+            raise RuntimeError("Expected GPS points in the official MAX sample")
+
     for position in (app.info.duration / 2, app.info.duration):
         previous = app._photo
         app.seek(position)
