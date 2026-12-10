@@ -54,6 +54,8 @@ Python 3.10以降とTkが必要です。初めて使う場合は、Tkを含むPy
 - FFmpegを追加する場合は、HEVCを復号できるビルドを `ffmpeg/ffmpeg.exe`（macOS・Linuxは `ffmpeg/ffmpeg`）に配置して再起動します。ffprobeも同じディレクトリに配置できます。
 - 通常のMP4出力には、編集した映像と必要な音声を保存します。GoProのセンサートラックは出力しません。HDRやLog素材の専用の色調整は行いません。
 
+HERO5〜HERO13の複数世代とFusion・MAXで、公開サンプル計20本の読み込み、切り出し、共有用MP4の再生を確認しました。[機種・撮影設定ごとの検証結果](docs/gopro-compatibility.md)
+
 ## 開発・テスト
 
 起動用スクリプトを使わない場合は、仮想環境に `python -m pip install -r requirements.txt` で依存を入れ、`python quickcut.py` を実行します。

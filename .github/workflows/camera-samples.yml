@@ -5,6 +5,14 @@ on:
     paths:
       - '.github/workflows/camera-samples.yml'
       - 'tools/check_gopro_samples.py'
+      - '*.py'
+      - 'requirements.txt'
+  pull_request:
+    paths:
+      - '.github/workflows/camera-samples.yml'
+      - 'tools/check_gopro_samples.py'
+      - '*.py'
+      - 'requirements.txt'
 
 permissions:
   contents: read
