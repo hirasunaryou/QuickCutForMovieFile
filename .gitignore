@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+ffmpeg/
+*.exe
+*.log
+*.zip
+*.[Mm][Pp]4
+*.[Mm][Oo][Vv]
+*.[Ll][Rr][Vv]
+*.[Tt][Hh][Mm]
+*.360
+*.mkv
+.quickcut_*/
