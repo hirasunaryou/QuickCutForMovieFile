@@ -247,7 +247,7 @@ def _info_from_banner(path, text):
 def _media_error(path, detail):
     lower = detail.lower()
     if 'moov atom not found' in lower or 'partial file' in lower:
-        hint = 'MP4の管理情報を読めません。SDカードから元のMP4をPCにコピーし直してください。'
+        hint = 'MP4の管理情報を読めません。元のカードを保管し、別の場所にコピーしたMP4でもお試しください。元のコピーや同じ撮影のLRVがあれば、映像が残っている場合があります。'
     elif 'decoder' in lower or 'not implemented' in lower:
         hint = '映像をデコードできません。HEVC対応のFFmpegを使用してください。READMEの「GoPro動画」を参照してください。'
     else:

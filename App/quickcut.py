@@ -16,6 +16,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from App import __version__ as VERSION
+from App import gopro_recovery
 from App import quickcut_core as core
 from App import studio_ui as ui
 from App.preview_player import PreviewPlayer
@@ -405,9 +406,37 @@ class App(_TkBase):
                 info, frame = core.open_media(self.ffmpeg, path, width, height)
                 self._q.put(("opened", ticket, info, frame, (width, height)))
             except Exception as exc:
-                self._q.put(("open_error", ticket, str(exc)))
+                detail = str(exc)
+                repairable = "moov atom not found" in detail.lower() and gopro_recovery.supported(path)
+                self._q.put(("open_error", ticket, detail, path if repairable else None))
 
         self._load_tasks.submit(work)
+
+    def _offer_recovery(self, source):
+        if not messagebox.askyesno("動画の復旧", "MP4の管理情報が失われています。記録された映像と音声から、"
+                                   "連続して読める範囲を別のMP4に復旧しますか？", parent=self):
+            return
+        path = filedialog.asksaveasfilename(parent=self, title="復旧コピーの保存先（新しいファイル名）",
+                                            initialdir=os.path.dirname(source), defaultextension=".mp4",
+                                            initialfile=os.path.splitext(os.path.basename(source))[0] + "_recovered.mp4",
+                                            filetypes=[("MP4", "*.mp4")])
+        if not path:
+            return
+        runner = self.runner = core.Runner()
+        self.btn_export.state(["disabled"])
+        self.btn_cancel.state(["!disabled"])
+        self.var_status.set("復旧を始めています…")
+        self.prog["value"] = 0
+
+        def work():
+            try:
+                duration = gopro_recovery.recover(self.ffmpeg, source, path, runner,
+                    lambda i, n, r, label: self._q.put(("prog", i, n, r, label)))
+                self._q.put(("recovered", path, duration))
+            except Exception as exc:
+                self._q.put(("error", str(exc)))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _accept_file(self, info, frame):
         self.info = info
@@ -940,7 +969,7 @@ class App(_TkBase):
 
     def _finish(self):
         self.runner = None
-        self.btn_export.state(["!disabled"])
+        self.btn_export.state(["!disabled"] if self.info else ["disabled"])
         self.btn_cancel.state(["disabled"])
 
     # ================================================================ スレッドからの通知
@@ -970,7 +999,17 @@ class App(_TkBase):
                             self._request_frame()
                         else:
                             self._placeholder()
-                        messagebox.showerror("動画を開けませんでした", msg[2], parent=self)
+                        if msg[3]:
+                            self._offer_recovery(msg[3])
+                        else:
+                            messagebox.showerror("動画を開けませんでした", msg[2], parent=self)
+                elif kind == "recovered":
+                    self._finish()
+                    self.load_file(msg[1])
+                    messagebox.showinfo("復旧コピーを保存しました",
+                                        f"映像と音声を確認した区間は先頭から {core.fmt_time(msg[2])} です。"
+                                        "\n復旧コピーを開きます。共有用MP4は通常の「書き出す」で保存できます。",
+                                        parent=self)
                 elif kind == "play_end":
                     if self._player is msg[1]:
                         self._stop_player()
